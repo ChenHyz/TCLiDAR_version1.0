@@ -1,0 +1,3 @@
+/home/chyz/projects/Cccc/build/CMakeFiles/Cccc.dir
+/home/chyz/projects/Cccc/build/CMakeFiles/edit_cache.dir
+/home/chyz/projects/Cccc/build/CMakeFiles/rebuild_cache.dir
