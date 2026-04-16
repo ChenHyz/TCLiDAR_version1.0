@@ -6,46 +6,46 @@
 #include <pcl/segmentation/extract_clusters.h>
 
 // =================================================================================
-// ¾ÛÀà²ÎÊıÅäÖÃ½á¹¹Ìå
+// èšç±»å‚æ•°é…ç½®ç»“æ„ä½“
 // =================================================================================
 struct ClusterParams {
-    double cluster_tolerance = 0.30; // ¾ÛÀàÈİ²î 
-    int min_cluster_size = 10;       // ×îĞ¡µãÊı 
-    int max_cluster_size = 5000;     // ×î´óµãÊı 
+    double cluster_tolerance = 0.30; // èšç±»å®¹å·® 
+    int min_cluster_size = 10;       // æœ€å°ç‚¹æ•° 
+    int max_cluster_size = 5000;     // æœ€å¤§ç‚¹æ•° 
 };
 
-// È«¾Ö²ÎÊıÊµÀı
+// å…¨å±€å‚æ•°å®ä¾‹
 static ClusterParams g_cluster_params;
 
 // =================================================================================
-// ¾ÛÀà½á¹û½á¹¹Ìå 
+// èšç±»ç»“æœç»“æ„ä½“ 
 // =================================================================================
 struct Cluster {
-    int id;                                 // ¾ÛÀàID
-    pcl::PointCloud<PointType>::Ptr cloud;  // ¸Ã¾ÛÀà°üº¬µÄµãÔÆ
+    int id;                                 // èšç±»ID
+    pcl::PointCloud<PointType>::Ptr cloud;  // è¯¥èšç±»åŒ…å«çš„ç‚¹äº‘
 
     Eigen::Vector3f center = Eigen::Vector3f::Zero();
-    Eigen::Vector3f length_vec;  // Ö÷Öá·½Ïò 
+    Eigen::Vector3f length_vec;  // ä¸»è½´æ–¹å‘ 
 
 
-    //  OBB °üÎ§¿òÊôĞÔ
-    Eigen::Matrix3f rot_mat = Eigen::Matrix3f::Identity();     // Ğı×ª¾ØÕó£¬¾ö¶¨ºĞ×ÓµÄ×ËÌ¬
-    Eigen::Vector3f obb_center = Eigen::Vector3f::Zero();  // OBB µÄ¼¸ºÎÖĞĞÄ 
-    Eigen::Vector3f dimensions = Eigen::Vector3f::Zero();  // OBB ³ß´ç 
+    //  OBB åŒ…å›´æ¡†å±æ€§
+    Eigen::Matrix3f rot_mat = Eigen::Matrix3f::Identity();     // æ—‹è½¬çŸ©é˜µï¼Œå†³å®šç›’å­çš„å§¿æ€
+    Eigen::Vector3f obb_center = Eigen::Vector3f::Zero();  // OBB çš„å‡ ä½•ä¸­å¿ƒ 
+    Eigen::Vector3f dimensions = Eigen::Vector3f::Zero();  // OBB å°ºå¯¸ 
 
-    bool is_cone;                // ÊÇ·ñ±»Ê¶±ğÎª½»Í¨×¶
-    std::string type;            // ÀàĞÍÃèÊö: Unknown, Standing Cone, Lying Cone, Wall
+    bool is_cone;                // æ˜¯å¦è¢«è¯†åˆ«ä¸ºäº¤é€šé”¥
+    std::string type;            // ç±»å‹æè¿°: Unknown, Standing Cone, Lying Cone, Wall
 
-    // ËÄÀâ×¶°üÎ§¿òÊôĞÔ
-    Eigen::Vector3f viz_apex = Eigen::Vector3f::Zero();    // Àâ×¶¶¥µã
-    std::vector<Eigen::Vector3f> viz_base_corners; // µ×Ãæ4¸ö½Çµã
+    // å››æ£±é”¥åŒ…å›´æ¡†å±æ€§
+    Eigen::Vector3f viz_apex = Eigen::Vector3f::Zero();    // æ£±é”¥é¡¶ç‚¹
+    std::vector<Eigen::Vector3f> viz_base_corners; // åº•é¢4ä¸ªè§’ç‚¹
 
 
     Cluster() : cloud(new pcl::PointCloud<PointType>), is_cone(false), type("Unknown") {}
 };
 
 // =================================================================================
-// ºËĞÄ¾ÛÀàº¯Êı
+// æ ¸å¿ƒèšç±»å‡½æ•°
 // =================================================================================
 void clusterObstacles(const pcl::PointCloud<PointType>::Ptr& cloud_full,
     const Segmentation& seg_pos,
@@ -53,8 +53,8 @@ void clusterObstacles(const pcl::PointCloud<PointType>::Ptr& cloud_full,
 
     clusters_out.clear();
 
-    // 1: ÌáÈ¡ÕÏ°­ÎïµãÔÆ
-    // ´ÓÍêÕûµÄ²Ã¼ôµãÔÆÖĞ£¬Ö»ÌáÈ¡±»·Ö¸îºó±ê¼ÇÎªºìÉ«µÄµã
+    // 1: æå–éšœç¢ç‰©ç‚¹äº‘
+    // ä»å®Œæ•´çš„è£å‰ªç‚¹äº‘ä¸­ï¼Œåªæå–è¢«åˆ†å‰²åæ ‡è®°ä¸ºçº¢è‰²çš„ç‚¹
     pcl::PointCloud<PointType>::Ptr cloud_obstacles(new pcl::PointCloud<PointType>);
 
     for (int idx : seg_pos.indices) {
@@ -66,11 +66,11 @@ void clusterObstacles(const pcl::PointCloud<PointType>::Ptr& cloud_full,
         return;
     }
 
-    // 2: ½¨Á¢KdTree
+    // 2: å»ºç«‹KdTree
     pcl::search::KdTree<PointType>::Ptr tree(new pcl::search::KdTree<PointType>);
     tree->setInputCloud(cloud_obstacles);
 
-    // 3: Ö´ĞĞÅ·Ê½¾ÛÀà
+    // 3: æ‰§è¡Œæ¬§å¼èšç±»
     std::vector<pcl::PointIndices> cluster_indices;
     pcl::EuclideanClusterExtraction<PointType> ec;
     ec.setClusterTolerance(g_cluster_params.cluster_tolerance);
@@ -80,13 +80,13 @@ void clusterObstacles(const pcl::PointCloud<PointType>::Ptr& cloud_full,
     ec.setInputCloud(cloud_obstacles);
     ec.extract(cluster_indices);
 
-    // 4: ·â×°½á¹û
+    // 4: å°è£…ç»“æœ
     int cluster_id = 0;
     for (const auto& indices : cluster_indices) {
         Cluster new_cluster;
         new_cluster.id = cluster_id++;
 
-        // ½«µ±Ç°´ØµÄµãÌáÈ¡µ½ new_cluster.cloud ÖĞ
+        // å°†å½“å‰ç°‡çš„ç‚¹æå–åˆ° new_cluster.cloud ä¸­
         for (const auto& idx : indices.indices) {
             new_cluster.cloud->push_back((*cloud_obstacles)[idx]);
         }
@@ -102,12 +102,12 @@ void clusterObstacles(const pcl::PointCloud<PointType>::Ptr& cloud_full,
 }
 
 // =================================================================================
-//½«¾ÛÀà½á¹û±£´æÎª²»Í¬ÑÕÉ«µÄPCD(DebugÓÃ)
+//å°†èšç±»ç»“æœä¿å­˜ä¸ºä¸åŒé¢œè‰²çš„PCD(Debugç”¨)
 // =================================================================================
 void saveClusterVis(const std::string& path_prefix, const std::vector<Cluster>& clusters) {
     pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud_vis(new pcl::PointCloud<pcl::PointXYZRGB>);
 
-    // Ô¤¶¨ÒåÒ»Ğ©ÑÕÉ«±í
+    // é¢„å®šä¹‰ä¸€äº›é¢œè‰²è¡¨
     std::vector<std::vector<int>> color_palette = {
         {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}, {0, 255, 255}, {255, 0, 255},
         {128, 0, 0}, {0, 128, 0}, {0, 0, 128}, {128, 128, 0}, {0, 128, 128}, {128, 0, 128}

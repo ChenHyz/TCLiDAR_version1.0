@@ -5,75 +5,167 @@
 #include "cluster.h"
 #include <pcl/common/pca.h>
 #include <pcl/common/common.h>
-#include <pcl/filters/statistical_outlier_removal.h> // Í³¼ÆÂË²¨Í·ÎÄ¼ş
-#include <sys/stat.h> // ÓÃÓÚ´´½¨ÎÄ¼ş¼Ğ
+#include <sys/stat.h>
+#include <algorithm>
+#include <limits>
+#include <pcl/filters/statistical_outlier_removal.h> // ç»Ÿè®¡æ»¤æ³¢å¤´æ–‡ä»¶
+#include <sys/stat.h> // ç”¨äºåˆ›å»ºæ–‡ä»¶å¤¹
 #include <algorithm>  
 
 // =================================================================================
-// Ê¶±ğ²ÎÊıÅäÖÃ
+// è¯†åˆ«å‚æ•°é…ç½®
 // =================================================================================
 struct DetectParams {
-    // --- µ¹·ü½»Í¨×¶²ÎÊı ---
-    double lying_min_len = 0.30;  // ×îĞ¡³¤¶È
+    // --- å€’ä¼äº¤é€šé”¥å‚æ•° ---
+    double lying_min_len = 0.30;  // æœ€å°é•¿åº¦
     double lying_max_len = 1.2;
     double lying_max_wid = 0.6;
     double lying_ratio = 1.2;
     double lying_max_h = 0.45;
 
-    // --- Ö±Á¢½»Í¨×¶²ÎÊı ---
+    // --- ç›´ç«‹äº¤é€šé”¥å‚æ•° ---
     double stand_min_h = 0.45;
     double stand_max_h = 1.2;
     double stand_max_dia = 0.6;
 
-    // --- Í¶Ó°Èı½ÇĞÎÅĞ¶¨²ÎÊı ---
-    double taper_ratio = 1.3;    // ÊÕÁ²±ÈÂÊ: µ×²¿¿í¶È / ¶¥²¿¿í¶È > 1.3 ÊÓÎªÈı½ÇĞÎ
-    double min_points_proj = 5;  // Í¶Ó°ËùĞèµÄ×îĞ¡µãÊı
+    // --- æŠ•å½±ä¸‰è§’å½¢åˆ¤å®šå‚æ•° ---
+    double taper_ratio = 1.3;    // æ”¶æ•›æ¯”ç‡: åº•éƒ¨å®½åº¦ / é¡¶éƒ¨å®½åº¦ > 1.3 è§†ä¸ºä¸‰è§’å½¢
+    double min_points_proj = 5;  // æŠ•å½±æ‰€éœ€çš„æœ€å°ç‚¹æ•°
 
-    // --- ³ß´ç¹ıÂË ---
+    // --- å°ºå¯¸è¿‡æ»¤ ---
     double cone_max_len = 1.2;
     double cone_max_dia = 0.8;
+    int cone_max_points = 100;
 
-    // --- È¥Ôë²ÎÊı ---
-    int sor_mean_k = 10;       // Í³¼ÆÂË²¨£º¼ÆËãÖÜÎ§¶àÉÙ¸öµã
-    double sor_std_dev = 1.0;  // Í³¼ÆÂË²¨£º±ê×¼²î±¶Êı 
+    // --- å»å™ªå‚æ•° ---
+    int sor_mean_k = 10;       // ç»Ÿè®¡æ»¤æ³¢ï¼šè®¡ç®—å‘¨å›´å¤šå°‘ä¸ªç‚¹
+    double sor_std_dev = 1.0;  // ç»Ÿè®¡æ»¤æ³¢ï¼šæ ‡å‡†å·®å€æ•° 
 };
 
 static DetectParams g_detect_params;
 
+inline void ensureDirectoryExists(const std::string& dir) {
+    struct stat info;
+    if (stat(dir.c_str(), &info) != 0) {
+        mkdir(dir.c_str(), 0777);
+    }
+}
+
+inline void computeClusterAABB(
+    const Cluster& cluster,
+    Eigen::Vector3f& aabb_min,
+    Eigen::Vector3f& aabb_max) {
+
+    if (cluster.cloud && !cluster.cloud->empty()) {
+        PointType min_pt, max_pt;
+        pcl::getMinMax3D(*cluster.cloud, min_pt, max_pt);
+        aabb_min = Eigen::Vector3f(min_pt.x, min_pt.y, min_pt.z);
+        aabb_max = Eigen::Vector3f(max_pt.x, max_pt.y, max_pt.z);
+        return;
+    }
+
+    const Eigen::Vector3f half_dims = cluster.dimensions.cwiseMax(0.0f) * 0.5f;
+    const Eigen::Matrix3f abs_rot = cluster.rot_mat.cwiseAbs();
+    const Eigen::Vector3f world_half_extents = abs_rot * half_dims;
+
+    aabb_min = cluster.obb_center - world_half_extents;
+    aabb_max = cluster.obb_center + world_half_extents;
+}
+
+inline void saveDetectionMetadata(
+    const std::string& cloud_path,
+    const std::vector<Cluster>& clusters) {
+
+    const std::string dir = "../det_results/";
+    ensureDirectoryExists(dir);
+
+    const int result_id = result_cnt - 1;
+    const boost::filesystem::path cloud_fs_path(cloud_path);
+    const std::string source_file = cloud_fs_path.filename().string();
+    const std::string source_stem = cloud_fs_path.stem().string();
+    const std::string filename = dir + "detect_" + std::to_string(result_id) + ".json";
+
+    std::ofstream os(filename);
+    if (!os.is_open()) {
+        std::cerr << "[Detection] Failed to save metadata to " << filename << std::endl;
+        return;
+    }
+
+    int cone_count = 0;
+    for (const auto& cluster : clusters) {
+        if (cluster.is_cone) {
+            cone_count++;
+        }
+    }
+
+    os << "{\n";
+    os << "  \"result_id\": " << result_id << ",\n";
+    os << "  \"source_file\": \"" << source_file << "\",\n";
+    os << "  \"source_stem\": \"" << source_stem << "\",\n";
+    os << "  \"cone_predictions\": [\n";
+
+    bool first_cone = true;
+    for (const auto& cluster : clusters) {
+        if (!cluster.is_cone) {
+            continue;
+        }
+
+        Eigen::Vector3f aabb_min = Eigen::Vector3f::Zero();
+        Eigen::Vector3f aabb_max = Eigen::Vector3f::Zero();
+        computeClusterAABB(cluster, aabb_min, aabb_max);
+
+        if (!first_cone) {
+            os << ",\n";
+        }
+        first_cone = false;
+
+        os << "    {\n";
+        os << "      \"cluster_id\": " << cluster.id << ",\n";
+        os << "      \"type\": \"" << cluster.type << "\",\n";
+        os << "      \"center\": [" << cluster.obb_center.x() << ", " << cluster.obb_center.y() << ", " << cluster.obb_center.z() << "],\n";
+        os << "      \"dimensions\": [" << cluster.dimensions.x() << ", " << cluster.dimensions.y() << ", " << cluster.dimensions.z() << "],\n";
+        os << "      \"aabb_min\": [" << aabb_min.x() << ", " << aabb_min.y() << ", " << aabb_min.z() << "],\n";
+        os << "      \"aabb_max\": [" << aabb_max.x() << ", " << aabb_max.y() << ", " << aabb_max.z() << "]\n";
+        os << "    }";
+    }
+
+    os << "\n  ],\n";
+    os << "  \"num_cones\": " << cone_count << "\n";
+    os << "}\n";
+    std::cout << "[Detection] Saved metadata to " << filename << std::endl;
+}
+
 // =================================================================================
-// ¸¨Öú¹¤¾ß£º±£´æÍ¶Ó°¿ÉÊÓ»¯½á¹û
+// è¾…åŠ©å·¥å…·ï¼šä¿å­˜æŠ•å½±å¯è§†åŒ–ç»“æœ
 // =================================================================================
 void saveProjectionPCD(const pcl::PointCloud<pcl::PointXYZ>::Ptr& proj_cloud,
     int cluster_id,
     const std::string& view_name) {
 
-    // 1. È·±£ÎÄ¼ş¼Ğ´æÔÚ 
+    // 1. ç¡®ä¿æ–‡ä»¶å¤¹å­˜åœ¨ 
     std::string dir = "../prj_results/";
-    struct stat info;
-    if (stat(dir.c_str(), &info) != 0) {
-        mkdir(dir.c_str(), 0777);
-    }
+    ensureDirectoryExists(dir);
 
-    // 2. ×ª»Ø 3D µãÔÆÒÔ±ã CloudCompare ²é¿´
+    // 2. è½¬å› 3D ç‚¹äº‘ä»¥ä¾¿ CloudCompare æŸ¥çœ‹
     pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud_save(new pcl::PointCloud<pcl::PointXYZRGB>);
 
     for (const auto& p : proj_cloud->points) {
         pcl::PointXYZRGB p3d;
-        p3d.r = 0; p3d.g = 255; p3d.b = 0; // ÂÌÉ«µã
+        p3d.r = 0; p3d.g = 255; p3d.b = 0; // ç»¿è‰²ç‚¹
 
         if (view_name == "xoy") {
-            p3d.x = p.x; p3d.y = p.y; p3d.z = 0.0; // ZÖáÑ¹±â
+            p3d.x = p.x; p3d.y = p.y; p3d.z = 0.0; // Zè½´å‹æ‰
         }
         else if (view_name == "xoz") {
-            p3d.x = p.x; p3d.y = 0.0; p3d.z = p.y; // YÖáÑ¹±â 
+            p3d.x = p.x; p3d.y = 0.0; p3d.z = p.y; // Yè½´å‹æ‰ 
         }
         else if (view_name == "yoz") {
-            p3d.x = 0.0; p3d.y = p.x; p3d.z = p.y; // XÖáÑ¹±â 
+            p3d.x = 0.0; p3d.y = p.x; p3d.z = p.y; // Xè½´å‹æ‰ 
         }
         cloud_save->push_back(p3d);
     }
 
-    // 3. ±£´æ
+    // 3. ä¿å­˜
     std::string filename = dir + "proj_" + std::to_string(result_cnt - 1) +
         "_id_" + std::to_string(cluster_id) + "_" + view_name + ".pcd";
 
@@ -81,46 +173,46 @@ void saveProjectionPCD(const pcl::PointCloud<pcl::PointXYZ>::Ptr& proj_cloud,
 }
 
 // =================================================================================
-// ¸¨Öúº¯Êı: ÅĞ¶Ï 2D µã¼¯ÊÇ·ñ³ÊÈı½ÇĞÎÊÕÁ²ÌØÕ÷
+// è¾…åŠ©å‡½æ•°: åˆ¤æ–­ 2D ç‚¹é›†æ˜¯å¦å‘ˆä¸‰è§’å½¢æ”¶æ•›ç‰¹å¾
 // =================================================================================
-// ÊäÈë: cloud (3DµãÔÆ), dim1, dim2 (Í¶Ó°Öá 0=x, 1=y, 2=z), cluster_id 
+// è¾“å…¥: cloud (3Dç‚¹äº‘), dim1, dim2 (æŠ•å½±è½´ 0=x, 1=y, 2=z), cluster_id 
 bool isProjectedTriangle(const pcl::PointCloud<PointType>::Ptr& cloud,
     int dim1, int dim2,
     int cluster_id) {
 
     if (cloud->points.size() < g_detect_params.min_points_proj) return false;
 
-    // 1. ÌáÈ¡ 2D Í¶Ó°µã 
+    // 1. æå– 2D æŠ•å½±ç‚¹ 
     pcl::PointCloud<pcl::PointXYZ>::Ptr proj_cloud(new pcl::PointCloud<pcl::PointXYZ>);
     for (const auto& p : cloud->points) {
         pcl::PointXYZ p2d;
         p2d.x = (dim1 == 0) ? p.x : ((dim1 == 1) ? p.y : p.z);
         p2d.y = (dim2 == 0) ? p.x : ((dim2 == 1) ? p.y : p.z);
-        p2d.z = 0.0; // Ç¿ÖÆ Z=0
+        p2d.z = 0.0; // å¼ºåˆ¶ Z=0
         proj_cloud->push_back(p2d);
     }
 
-    // ±£´æÍ¶Ó°¿ÉÊÓ»¯
+    // ä¿å­˜æŠ•å½±å¯è§†åŒ–
     std::string view_name = "unknown";
     if (dim1 == 0 && dim2 == 1) view_name = "xoy";
-    else if (dim1 == 0 && dim2 == 2) view_name = "xoz"; // XÊÇºáÖá, ZÊÇ×İÖá
-    else if (dim1 == 1 && dim2 == 2) view_name = "yoz"; // YÊÇºáÖá, ZÊÇ×İÖá
+    else if (dim1 == 0 && dim2 == 2) view_name = "xoz"; // Xæ˜¯æ¨ªè½´, Zæ˜¯çºµè½´
+    else if (dim1 == 1 && dim2 == 2) view_name = "yoz"; // Yæ˜¯æ¨ªè½´, Zæ˜¯çºµè½´
 
-    saveProjectionPCD(proj_cloud, cluster_id, view_name);
+    //saveProjectionPCD(proj_cloud, cluster_id, view_name);
 
-    // 2. 2D PCA ¶ÔÆë
+    // 2. 2D PCA å¯¹é½
     Eigen::Vector4f centroid;
     pcl::compute3DCentroid(*proj_cloud, centroid);
     Eigen::Matrix3f covariance;
     pcl::computeCovarianceMatrixNormalized(*proj_cloud, centroid, covariance);
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> eigen_solver(covariance, Eigen::ComputeEigenvectors);
 
-    // ÌØÕ÷Öµ×î´óµÄ·½Ïò -> Èı½ÇĞÎµÄ¸ß
+    // ç‰¹å¾å€¼æœ€å¤§çš„æ–¹å‘ -> ä¸‰è§’å½¢çš„é«˜
     Eigen::Vector2f major_axis(eigen_solver.eigenvectors()(0, 2), eigen_solver.eigenvectors()(1, 2));
-    // ÌØÕ÷Öµ´Î´óµÄ·½Ïò -> Èı½ÇĞÎµÄµ×
+    // ç‰¹å¾å€¼æ¬¡å¤§çš„æ–¹å‘ -> ä¸‰è§’å½¢çš„åº•
     Eigen::Vector2f minor_axis(eigen_solver.eigenvectors()(0, 1), eigen_solver.eigenvectors()(1, 1));
 
-    // 3. ÇĞÆ¬Í³¼Æ
+    // 3. åˆ‡ç‰‡ç»Ÿè®¡
     std::vector<std::pair<double, double>> local_points;
     double min_h = 1e6, max_h = -1e6;
 
@@ -134,7 +226,7 @@ bool isProjectedTriangle(const pcl::PointCloud<PointType>::Ptr& cloud,
         if (h > max_h) max_h = h;
     }
 
-    // 4. ¿í¶È±ÈÂÊÅĞ¶¨
+    // 4. å®½åº¦æ¯”ç‡åˆ¤å®š
     double range_h = max_h - min_h;
     if (range_h < 0.05) return false;
 
@@ -168,7 +260,7 @@ bool isProjectedTriangle(const pcl::PointCloud<PointType>::Ptr& cloud,
 }
 
 // =================================================================================
-// ¸¨Öúº¯Êı£º¾ÛÀàÈ¥Ôëº¯ÊıÌŞ³ıĞü¿ÕÔëµã
+// è¾…åŠ©å‡½æ•°ï¼šèšç±»å»å™ªå‡½æ•°å‰”é™¤æ‚¬ç©ºå™ªç‚¹
 // =================================================================================
 void cleanCluster(const pcl::PointCloud<PointType>::Ptr& cloud_in,
     pcl::PointCloud<PointType>::Ptr& cloud_clean) {
@@ -178,18 +270,18 @@ void cleanCluster(const pcl::PointCloud<PointType>::Ptr& cloud_in,
         return;
     }
 
-    // Ê¹ÓÃÍ³¼ÆÂË²¨Æ÷ (StatisticalOutlierRemoval)
-    // ¼ÆËãÃ¿¸öµãµ½ÁÙ½üµãµÄÆ½¾ù¾àÀë£¬ÌŞ³ı¾àÀë¹ı´óµÄµã
+    // ä½¿ç”¨ç»Ÿè®¡æ»¤æ³¢å™¨ (StatisticalOutlierRemoval)
+    // è®¡ç®—æ¯ä¸ªç‚¹åˆ°ä¸´è¿‘ç‚¹çš„å¹³å‡è·ç¦»ï¼Œå‰”é™¤è·ç¦»è¿‡å¤§çš„ç‚¹
     pcl::StatisticalOutlierRemoval<PointType> sor;
     sor.setInputCloud(cloud_in);
-    sor.setMeanK(g_detect_params.sor_mean_k); // ÁÙ½üµãÊıÁ¿
-    sor.setStddevMulThresh(g_detect_params.sor_std_dev); // ±ê×¼²î±¶ÊıãĞÖµ
+    sor.setMeanK(g_detect_params.sor_mean_k); // ä¸´è¿‘ç‚¹æ•°é‡
+    sor.setStddevMulThresh(g_detect_params.sor_std_dev); // æ ‡å‡†å·®å€æ•°é˜ˆå€¼
 
     sor.filter(*cloud_clean);
 }
 
 // =================================================================================
-// ¸¨Öúº¯Êı£ºÓÃÓÚ»­ OBB Ïß¿ò
+// è¾…åŠ©å‡½æ•°ï¼šç”¨äºç”» OBB çº¿æ¡†
 // =================================================================================
 void addLineToCloud(pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud,
     Eigen::Vector3f p1, Eigen::Vector3f p2,
@@ -207,10 +299,10 @@ void addLineToCloud(pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud,
 }
 
 // =================================================================================
-// ¸¨Öúº¯Êı£ºÅĞ¶Ïµ¹·ü×¶µÄ·½Ïò
+// è¾…åŠ©å‡½æ•°ï¼šåˆ¤æ–­å€’ä¼é”¥çš„æ–¹å‘
 // =================================================================================
-// ·µ»Ø 1 ±íÊ¾Ö÷ÖáÕı·½ÏòÊÇ¼â¶Ë£¬¸º·½ÏòÊÇµ×Ãæ
-// ·µ»Ø -1 ±íÊ¾Ö÷Öá¸º·½ÏòÊÇ¼â¶Ë£¬Õı·½ÏòÊÇµ×Ãæ
+// è¿”å› 1 è¡¨ç¤ºä¸»è½´æ­£æ–¹å‘æ˜¯å°–ç«¯ï¼Œè´Ÿæ–¹å‘æ˜¯åº•é¢
+// è¿”å› -1 è¡¨ç¤ºä¸»è½´è´Ÿæ–¹å‘æ˜¯å°–ç«¯ï¼Œæ­£æ–¹å‘æ˜¯åº•é¢
 int getLyingConeDirection(const pcl::PointCloud<PointType>::Ptr& cloud,
     const Eigen::Vector3f& center,
     const Eigen::Vector3f& major_axis) {
@@ -219,16 +311,16 @@ int getLyingConeDirection(const pcl::PointCloud<PointType>::Ptr& cloud,
 
     for (const auto& p : cloud->points) {
         Eigen::Vector3f vec(p.x - center.x(), p.y - center.y(), p.z - center.z());
-        double proj = vec.dot(major_axis); // ÔÚÖ÷ÖáÉÏµÄÍ¶Ó°³¤¶È
+        double proj = vec.dot(major_axis); // åœ¨ä¸»è½´ä¸Šçš„æŠ•å½±é•¿åº¦
 
-        // ¼ÆËãµãµ½ÖáÏßµÄ´¹Ö±¾àÀë
+        // è®¡ç®—ç‚¹åˆ°è½´çº¿çš„å‚ç›´è·ç¦»
         double dist_to_axis = (vec - proj * major_axis).norm();
 
-        if (proj > 0) { // ÔÚÕı°ëÖáµÄÒ»²à
+        if (proj > 0) { // åœ¨æ­£åŠè½´çš„ä¸€ä¾§
             sum_dist_pos += dist_to_axis;
             cnt_pos++;
         }
-        else { // ÔÚ¸º°ëÖáµÄÒ»²à
+        else { // åœ¨è´ŸåŠè½´çš„ä¸€ä¾§
             sum_dist_neg += dist_to_axis;
             cnt_neg++;
         }
@@ -237,13 +329,13 @@ int getLyingConeDirection(const pcl::PointCloud<PointType>::Ptr& cloud,
     double avg_width_pos = (cnt_pos > 0) ? sum_dist_pos / cnt_pos : 0;
     double avg_width_neg = (cnt_neg > 0) ? sum_dist_neg / cnt_neg : 0;
 
-    // ÄÄ±ß¸üÕ­£¬ÄÄ±ß¾ÍÊÇ¼â¶Ë¡£
-    // Èç¹ûÕı·½Ïò¿í¶È < ¸º·½Ïò¿í¶È£¬ÔòÕı·½ÏòÊÇ¼â¶Ë 
+    // å“ªè¾¹æ›´çª„ï¼Œå“ªè¾¹å°±æ˜¯å°–ç«¯ã€‚
+    // å¦‚æœæ­£æ–¹å‘å®½åº¦ < è´Ÿæ–¹å‘å®½åº¦ï¼Œåˆ™æ­£æ–¹å‘æ˜¯å°–ç«¯ 
     return (avg_width_pos < avg_width_neg) ? 1 : -1;
 }
 
 // =================================================================================
-// ºËĞÄÊ¶±ğº¯Êı
+// æ ¸å¿ƒè¯†åˆ«å‡½æ•°
 // =================================================================================
 void detectCones(std::vector<Cluster>& clusters) {
     if (clusters.empty()) return;
@@ -256,15 +348,17 @@ void detectCones(std::vector<Cluster>& clusters) {
             continue;
         }
 
+        const size_t point_count = cluster.cloud->points.size();
+
         // =====================================================
-        // µÚÒ»½×¶Î£º»ùÓÚÔ­Ê¼µãÔÆ½øĞĞ PCA ºÍ ³õ²½ÌØÕ÷ÌáÈ¡
+        // ç¬¬ä¸€é˜¶æ®µï¼šåŸºäºåŸå§‹ç‚¹äº‘è¿›è¡Œ PCA å’Œ åˆæ­¥ç‰¹å¾æå–
         // =====================================================
         pcl::PCA<PointType> pca_raw;
         pca_raw.setInputCloud(cluster.cloud);
         Eigen::Vector3f center_raw = pca_raw.getMean().head<3>();
         Eigen::Matrix3f rot_raw = pca_raw.getEigenVectors();
 
-        // ¼ÆËãÔ­Ê¼°üÎ§ºĞ³ß´ç (ÓÃÓÚÅĞ¶ÏÊÇ·ñÎªÇ½±Ú£¬ÒÔ¼°µ¹·üÌØÕ÷)
+        // è®¡ç®—åŸå§‹åŒ…å›´ç›’å°ºå¯¸ (ç”¨äºåˆ¤æ–­æ˜¯å¦ä¸ºå¢™å£ï¼Œä»¥åŠå€’ä¼ç‰¹å¾)
         pcl::PointCloud<PointType>::Ptr cloud_proj_raw(new pcl::PointCloud<PointType>);
         pca_raw.project(*cluster.cloud, *cloud_proj_raw);
         PointType min_pt, max_pt;
@@ -272,53 +366,53 @@ void detectCones(std::vector<Cluster>& clusters) {
 
         double L_raw = max_pt.x - min_pt.x;
         double W_raw = max_pt.y - min_pt.y;
-        double H_raw = max_pt.z - min_pt.z; // PCAÏÂµÄºñ¶È
+        double H_raw = max_pt.z - min_pt.z; // PCAä¸‹çš„åšåº¦
 
-        // ¶ÔÇ½±ÚµÈ´óÎïÌå³õÉ¸
+        // å¯¹å¢™å£ç­‰å¤§ç‰©ä½“åˆç­›
         if (L_raw > g_detect_params.cone_max_len || W_raw > g_detect_params.cone_max_dia) {
             cluster.type = "Wall/Large";
             cluster.is_cone = false;
             cluster.dimensions = Eigen::Vector3f(L_raw, W_raw, H_raw);
-            continue; // Ö±½ÓÌø¹ı
+            continue; // ç›´æ¥è·³è¿‡
         }
 
 
 
-        // ¼ÆËãÔ­Ê¼ÎïÀí¸ß¶È (World Z)
+        // è®¡ç®—åŸå§‹ç‰©ç†é«˜åº¦ (World Z)
         PointType phys_min_pt, phys_max_pt;
         pcl::getMinMax3D(*cluster.cloud, phys_min_pt, phys_max_pt);
         double phys_h_world = phys_max_pt.z - phys_min_pt.z;
 
-        // »ñÈ¡×îµÍµãµÄ¸ß¶È (Min Z)
+        // è·å–æœ€ä½ç‚¹çš„é«˜åº¦ (Min Z)
         double min_z_world = phys_min_pt.z;
 
         double FLYING_THRESH = 0.5;
 
         if (min_z_world > FLYING_THRESH) {
-            cluster.type = "Flying/Ceiling"; // ±ê¼ÇÎªĞü¿ÕÎïÌå
+            cluster.type = "Flying/Ceiling"; // æ ‡è®°ä¸ºæ‚¬ç©ºç‰©ä½“
             cluster.is_cone = false;
             cluster.dimensions = Eigen::Vector3f(L_raw, W_raw, H_raw);
-            continue; // Ö±½ÓÌø¹ı£¬²»»­¿ò
+            continue; // ç›´æ¥è·³è¿‡ï¼Œä¸ç”»æ¡†
         }
 
-        // Í¶Ó°ÅĞ¶¨ 
+        // æŠ•å½±åˆ¤å®š 
         bool xy_is_tri = isProjectedTriangle(cluster.cloud, 0, 1, cluster.id);
         bool xz_is_tri = isProjectedTriangle(cluster.cloud, 0, 2, cluster.id);
         bool yz_is_tri = isProjectedTriangle(cluster.cloud, 1, 2, cluster.id);
 
         cluster.is_cone = false;
 
-        // Ô¤·ÖÅäµ×Ãæ½ÇµãÈİÆ÷
+        // é¢„åˆ†é…åº•é¢è§’ç‚¹å®¹å™¨
         cluster.viz_base_corners.clear();
 
         // =====================================================
-        // µÚ¶ş½×¶Î£º·ÖÖ§´¦Àí
+        // ç¬¬äºŒé˜¶æ®µï¼šåˆ†æ”¯å¤„ç†
         // =====================================================
 
-        // Ê¹ÓÃ¸ß¶È×÷ÎªµÚÒ»ÅĞ¶ÏÒÀ¾İ
+        // ä½¿ç”¨é«˜åº¦ä½œä¸ºç¬¬ä¸€åˆ¤æ–­ä¾æ®
         bool is_tall = phys_h_world > g_detect_params.lying_max_h;
 
-        //¼ÆËã³¤¿í±È
+        //è®¡ç®—é•¿å®½æ¯”
         double aspect_ratio = (L_raw > W_raw) ? (L_raw / (W_raw + 0.001)) : (W_raw / (L_raw + 0.001));
 
         double dynamic_max_ratio = 3.5;
@@ -327,57 +421,60 @@ void detectCones(std::vector<Cluster>& clusters) {
         }
 
 
-        // µ¹·ü½»Í¨×¶ 
-        if (!is_tall && (xy_is_tri || (L_raw > 0.3 && L_raw < 1.2 && L_raw / W_raw > 1.5 && H_raw < 0.3))&& H_raw > 0.1) {
+        // å€’ä¼äº¤é€šé”¥ 
+        if (!is_tall && (xy_is_tri || (L_raw > 0.3 && L_raw < 1.2 && L_raw / W_raw > 1.5 && H_raw < 0.3))&& H_raw > 0.1
+            && point_count <= g_detect_params.cone_max_points) {
             cluster.type = "Lying Cone";
             cluster.is_cone = true;
 
             cluster.center = center_raw;
             cluster.rot_mat = rot_raw;
             cluster.dimensions = Eigen::Vector3f(L_raw, W_raw, H_raw);
-            cluster.length_vec = rot_raw.col(0); // PCAÖ÷Öá
+            cluster.length_vec = rot_raw.col(0); // PCAä¸»è½´
 
-            // Ô­Ê¼OBBÖĞĞÄ
+            // åŸå§‹OBBä¸­å¿ƒ
             Eigen::Vector3f c_local;
             c_local[0] = min_pt.x + L_raw / 2.0;
             c_local[1] = min_pt.y + W_raw / 2.0;
             c_local[2] = min_pt.z + H_raw / 2.0;
             cluster.obb_center = rot_raw * c_local + center_raw;
 
-            // ¼ÆËãµ¹·ü×¶µÄ¼¸ºÎ·½ÏòÓÃÓÚ¿ÉÊÓ»¯
-            Eigen::Vector3f v_len = cluster.rot_mat.col(0); // ³¤¶È·½Ïò
-            Eigen::Vector3f v_wid = cluster.rot_mat.col(1); // ¿í¶È·½Ïò
-            Eigen::Vector3f v_hgt = cluster.rot_mat.col(2); // ¸ß¶È/ºñ¶È·½Ïò
+            // è®¡ç®—å€’ä¼é”¥çš„å‡ ä½•æ–¹å‘ç”¨äºå¯è§†åŒ–
+            Eigen::Vector3f v_len = cluster.rot_mat.col(0); // é•¿åº¦æ–¹å‘
+            Eigen::Vector3f v_wid = cluster.rot_mat.col(1); // å®½åº¦æ–¹å‘
+            Eigen::Vector3f v_hgt = cluster.rot_mat.col(2); // é«˜åº¦/åšåº¦æ–¹å‘
 
             float half_l = L_raw / 2.0f;
             float half_w = W_raw / 2.0f;
             float half_h = H_raw / 2.0f;
 
-            // ÅĞ¶Ï¼â¶Ë·½Ïò
+            // åˆ¤æ–­å°–ç«¯æ–¹å‘
             int dir = getLyingConeDirection(cluster.cloud, cluster.obb_center, v_len);
 
-            // dir = 1: Õı·½ÏòÊÇ¼â¶Ë£¬¸º·½ÏòÊÇµ×Ãæ
-            // dir = -1: ¸º·½ÏòÊÇ¼â¶Ë£¬Õı·½ÏòÊÇµ×Ãæ
+            // dir = 1: æ­£æ–¹å‘æ˜¯å°–ç«¯ï¼Œè´Ÿæ–¹å‘æ˜¯åº•é¢
+            // dir = -1: è´Ÿæ–¹å‘æ˜¯å°–ç«¯ï¼Œæ­£æ–¹å‘æ˜¯åº•é¢
 
-            // ¼ÆËã¶¥µã- Î»ÓÚ OBB µÄÒ»¶ËÖĞĞÄ
+            // è®¡ç®—é¡¶ç‚¹- ä½äº OBB çš„ä¸€ç«¯ä¸­å¿ƒ
             cluster.viz_apex = cluster.obb_center + v_len * (dir * half_l);
 
-            // ¼ÆËãµ×ÃæÖĞĞÄ - Î»ÓÚ OBB µÄÁíÒ»¶ËÖĞĞÄ
+            // è®¡ç®—åº•é¢ä¸­å¿ƒ - ä½äº OBB çš„å¦ä¸€ç«¯ä¸­å¿ƒ
             Eigen::Vector3f base_center = cluster.obb_center - v_len * (dir * half_l);
 
-            // ¼ÆËãµ×ÃæËÄ¸ö½Çµã 
+            // è®¡ç®—åº•é¢å››ä¸ªè§’ç‚¹ 
             cluster.viz_base_corners.push_back(base_center - v_wid * half_w - v_hgt * half_h);
             cluster.viz_base_corners.push_back(base_center + v_wid * half_w - v_hgt * half_h);
             cluster.viz_base_corners.push_back(base_center + v_wid * half_w + v_hgt * half_h);
             cluster.viz_base_corners.push_back(base_center - v_wid * half_w + v_hgt * half_h);
         }
 
-        // Ö±Á¢½»Í¨×¶
-        else if (is_tall && (xz_is_tri || yz_is_tri) && (W_raw < 0.8 && L_raw < 1.0) &&  (aspect_ratio < dynamic_max_ratio)) {
+        // ç›´ç«‹äº¤é€šé”¥
+        else if (is_tall && (xz_is_tri || yz_is_tri) && (W_raw < 0.8 && L_raw < 1.0)
+            && (aspect_ratio < dynamic_max_ratio)
+            && point_count <= g_detect_params.cone_max_points) {
             cluster.type = "Standing Cone";
             cluster.is_cone = true;
 
-            // 1. È¥Ôë 
+            // 1. å»å™ª 
             pcl::PointCloud<PointType>::Ptr cloud_clean(new pcl::PointCloud<PointType>);
             cleanCluster(cluster.cloud, cloud_clean);
 
@@ -387,27 +484,27 @@ void detectCones(std::vector<Cluster>& clusters) {
                 continue;
             }
 
-            // ¸üĞÂÎª¸É¾»µãÔÆ
+            // æ›´æ–°ä¸ºå¹²å‡€ç‚¹äº‘
             *cluster.cloud = *cloud_clean;
 
-            // ÖØĞÂ¼ÆËãÖĞĞÄµã (Mean)
+            // é‡æ–°è®¡ç®—ä¸­å¿ƒç‚¹ (Mean)
             Eigen::Vector4f centroid_clean;
             pcl::compute3DCentroid(*cloud_clean, centroid_clean);
             Eigen::Vector3f center_pos = centroid_clean.head<3>();
 
-            // »ùÓÚÖĞÎ»ÊıµÄĞŞÕı
+            // åŸºäºä¸­ä½æ•°çš„ä¿®æ­£
             std::vector<double> abs_diffs_x;
             std::vector<double> abs_diffs_y;
             abs_diffs_x.reserve(cloud_clean->size());
             abs_diffs_y.reserve(cloud_clean->size());
 
-            // ÊÕ¼¯ËùÓĞµãµ½ÖĞĞÄµÄË®Æ½¾àÀë¾ø¶ÔÖµ
+            // æ”¶é›†æ‰€æœ‰ç‚¹åˆ°ä¸­å¿ƒçš„æ°´å¹³è·ç¦»ç»å¯¹å€¼
             for (const auto& p : cloud_clean->points) {
                 abs_diffs_x.push_back(std::abs(p.x - center_pos.x()));
                 abs_diffs_y.push_back(std::abs(p.y - center_pos.y()));
             }
 
-            // ÅÅĞòÒÔ»ñÈ¡ÖĞÎ»Êı
+            // æ’åºä»¥è·å–ä¸­ä½æ•°
             std::sort(abs_diffs_x.begin(), abs_diffs_x.end());
             std::sort(abs_diffs_y.begin(), abs_diffs_y.end());
 
@@ -420,20 +517,20 @@ void detectCones(std::vector<Cluster>& clusters) {
             }
 
          
-            // È¡ X ºÍ Y ÖĞÎ»ÊıµÄÆ½¾ùÖµ×÷Îª°ë¾¶
+            // å– X å’Œ Y ä¸­ä½æ•°çš„å¹³å‡å€¼ä½œä¸ºåŠå¾„
             double robust_half_width = (median_dist_x + median_dist_y) / 2.0;
 
             double diameter = robust_half_width * 3.5;
 
-            // ÏŞÖÆ×î´óÖ±¾¶ 
+            // é™åˆ¶æœ€å¤§ç›´å¾„ 
             if (diameter > g_detect_params.cone_max_dia) diameter = g_detect_params.cone_max_dia;
-            // ÏŞÖÆ×îĞ¡Ö±¾¶ 
+            // é™åˆ¶æœ€å°ç›´å¾„ 
             if (diameter < 0.20) diameter = 0.20;
 
-            // ÖÊĞÄÎ»ÖÃĞŞÕı 
+            // è´¨å¿ƒä½ç½®ä¿®æ­£ 
             Eigen::Vector2f dir_vec(center_pos.x(), center_pos.y());
 
-            // Ö»ÓĞµ±¾àÀë×ã¹»Ô¶²Å¼ÆËã·½Ïò£¬·ÀÖ¹³ıÒÔ0
+            // åªæœ‰å½“è·ç¦»è¶³å¤Ÿè¿œæ‰è®¡ç®—æ–¹å‘ï¼Œé˜²æ­¢é™¤ä»¥0
             if (dir_vec.norm() > 0.1) {
                 dir_vec.normalize(); 
 
@@ -445,13 +542,13 @@ void detectCones(std::vector<Cluster>& clusters) {
 
             }
 
-            // 5. ¼ÆËã¸ß¶È Ê¹ÓÃ 95% ·ÖÎ»ÊıÇĞ¶¥
+            // 5. è®¡ç®—é«˜åº¦ ä½¿ç”¨ 95% åˆ†ä½æ•°åˆ‡é¡¶
             std::vector<double> z_vals;
             z_vals.reserve(cloud_clean->size());
             for (const auto& p : cloud_clean->points) z_vals.push_back(p.z);
 
             std::sort(z_vals.begin(), z_vals.end());
-            int idx_95 = static_cast<int>(z_vals.size() * 0.95); // ÇĞµô 5%
+            int idx_95 = static_cast<int>(z_vals.size() * 0.95); // åˆ‡æ‰ 5%
             if (idx_95 >= z_vals.size()) idx_95 = z_vals.size() - 1;
 
             double min_z = z_vals[0];
@@ -463,7 +560,7 @@ void detectCones(std::vector<Cluster>& clusters) {
                 height = theoretical_height * 0.9;
             }
 
-            // 6. ¹¹Ôì×îÖÕµÄ OBB ĞÅÏ¢
+            // 6. æ„é€ æœ€ç»ˆçš„ OBB ä¿¡æ¯
             cluster.rot_mat = Eigen::Matrix3f::Identity();
             cluster.dimensions = Eigen::Vector3f(diameter, diameter, height);
 
@@ -473,7 +570,7 @@ void detectCones(std::vector<Cluster>& clusters) {
             cluster.center = center_pos;
             cluster.length_vec = Eigen::Vector3f(0, 0, 1);
 
-            //  ¼ÆËãÖ±Á¢×¶µÄÀâ×¶¼¸ºÎ
+            //  è®¡ç®—ç›´ç«‹é”¥çš„æ£±é”¥å‡ ä½•
             float half_d = diameter / 2.0f;
             float half_h = height / 2.0f;
 
@@ -502,9 +599,10 @@ void detectCones(std::vector<Cluster>& clusters) {
 }
 
 // =================================================================================
-// ¿ÉÊÓ»¯¸¨Öú
+// å¯è§†åŒ–è¾…åŠ©
 // =================================================================================
-void saveDetectionVis(const pcl::PointCloud<PointType>::Ptr& cloud_full,
+void saveDetectionVis(const std::string& cloud_path,
+    const pcl::PointCloud<PointType>::Ptr& cloud_full,
     const Segmentation& seg_road,
     const Segmentation& seg_neg,
     const Segmentation& seg_pos,
@@ -512,25 +610,25 @@ void saveDetectionVis(const pcl::PointCloud<PointType>::Ptr& cloud_full,
 
     pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud_vis(new pcl::PointCloud<pcl::PointXYZRGB>);
 
-    // 1. »­±³¾°
+    // 1. ç”»èƒŒæ™¯
     cloud_vis->resize(cloud_full->size());
     std::vector<bool> painted(cloud_full->size(), false);
 
-    // Ä¬ÈÏºìÉ« (ÕÏ°­Îï)
+    // é»˜è®¤çº¢è‰² (éšœç¢ç‰©)
     for (size_t i = 0; i < cloud_full->size(); ++i) {
         cloud_vis->points[i].x = cloud_full->points[i].x;
         cloud_vis->points[i].y = cloud_full->points[i].y;
         cloud_vis->points[i].z = cloud_full->points[i].z;
         cloud_vis->points[i].r = 237; cloud_vis->points[i].g = 29; cloud_vis->points[i].b = 33;
     }
-    // Í¿ÂÌÉ« (µØÃæ)
+    // æ¶‚ç»¿è‰² (åœ°é¢)
     for (int idx : seg_road.indices) {
         if (idx < cloud_vis->size()) {
             cloud_vis->points[idx].r = 150; cloud_vis->points[idx].g = 255; cloud_vis->points[idx].b = 10;
             painted[idx] = true;
         }
     }
-    // Í¿ºÚÉ« (Ôëµã/µØÏÂ)
+    // æ¶‚é»‘è‰² (å™ªç‚¹/åœ°ä¸‹)
     for (int idx : seg_neg.indices) {
         if (idx < cloud_vis->size() && !painted[idx]) {
             cloud_vis->points[idx].r = 0; cloud_vis->points[idx].g = 0; cloud_vis->points[idx].b = 0;
@@ -538,20 +636,20 @@ void saveDetectionVis(const pcl::PointCloud<PointType>::Ptr& cloud_full,
         }
     }
 
-    // 2. »­ OBB  Pyramid 
+    // 2. ç”» OBB  Pyramid 
     for (const auto& cluster : clusters) {
         if (!cluster.is_cone) continue;
 
-        int br = 255, bg = 255, bb = 255; // °×É«Ïß¿ò
+        int br = 255, bg = 255, bb = 255; // ç™½è‰²çº¿æ¡†
 
         if (cluster.viz_base_corners.size() == 4) {
-            // »­µ×Ãæ  
+            // ç”»åº•é¢  
             addLineToCloud(cloud_vis, cluster.viz_base_corners[0], cluster.viz_base_corners[1], br, bg, bb);
             addLineToCloud(cloud_vis, cluster.viz_base_corners[1], cluster.viz_base_corners[2], br, bg, bb);
             addLineToCloud(cloud_vis, cluster.viz_base_corners[2], cluster.viz_base_corners[3], br, bg, bb);
             addLineToCloud(cloud_vis, cluster.viz_base_corners[3], cluster.viz_base_corners[0], br, bg, bb);
 
-            // »­²àÀâ 
+            // ç”»ä¾§æ£± 
             addLineToCloud(cloud_vis, cluster.viz_base_corners[0], cluster.viz_apex, br, bg, bb);
             addLineToCloud(cloud_vis, cluster.viz_base_corners[1], cluster.viz_apex, br, bg, bb);
             addLineToCloud(cloud_vis, cluster.viz_base_corners[2], cluster.viz_apex, br, bg, bb);
@@ -564,10 +662,13 @@ void saveDetectionVis(const pcl::PointCloud<PointType>::Ptr& cloud_full,
     }
 
     if (!cloud_vis->empty()) {
+        ensureDirectoryExists("../det_results/");
         std::string save_path = "../det_results/detect_" + std::to_string(result_cnt - 1) + ".pcd";
         pcl::io::savePCDFileASCII(save_path, *cloud_vis);
         std::cout << "[Detection] Saved Full Scene with OBB to " << save_path << std::endl;
     }
+
+    saveDetectionMetadata(cloud_path, clusters);
 }
 
 #endif // DETECTION_H

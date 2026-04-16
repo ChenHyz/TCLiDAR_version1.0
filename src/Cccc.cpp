@@ -5,20 +5,20 @@
 #include <cstdint>  // For uint32_t
 #include <fstream>
 #include <pcl/filters/voxel_grid.h>
-#include <boost/filesystem.hpp> // È·±£°üº¬Õâ¸öÍ·ÎÄ¼ş
+#include <boost/filesystem.hpp> // ç¡®ä¿åŒ…å«è¿™ä¸ªå¤´æ–‡ä»¶
 #include "cluster.h"
 #include "detection.h"
 
 
-// ¸¨Öúº¯Êı£ºÈ¥ÎÄ¼ş¼ĞÀïÕÒÏÂÒ»¸ö¿ÉÓÃµÄĞòºÅ
+// è¾…åŠ©å‡½æ•°ï¼šå»æ–‡ä»¶å¤¹é‡Œæ‰¾ä¸‹ä¸€ä¸ªå¯ç”¨çš„åºå·
 int getNextIndex(std::string folder_path, std::string prefix) {
-    int max_id = -1; // Èç¹ûÃ»ÎÄ¼ş£¬¾Í´Ó 0 ¿ªÊ¼
+    int max_id = -1; // å¦‚æœæ²¡æ–‡ä»¶ï¼Œå°±ä» 0 å¼€å§‹
     boost::filesystem::path dir(folder_path);
 
-    // Èç¹ûÎÄ¼ş¼Ğ²»´æÔÚ£¬Ö±½Ó·µ»Ø 0 
+    // å¦‚æœæ–‡ä»¶å¤¹ä¸å­˜åœ¨ï¼Œç›´æ¥è¿”å› 0 
     if (!boost::filesystem::exists(dir)) return 0;
 
-    // ±éÀúÎÄ¼ş¼Ğ
+    // éå†æ–‡ä»¶å¤¹
     for (boost::filesystem::directory_iterator itr(dir); itr != boost::filesystem::directory_iterator(); ++itr) {
         if (boost::filesystem::is_regular_file(itr->status())) {
             std::string filename = itr->path().filename().string();
@@ -37,21 +37,21 @@ int getNextIndex(std::string folder_path, std::string prefix) {
             }
         }
     }
-    // ·µ»Ø×î´óĞòºÅ + 1
+    // è¿”å›æœ€å¤§åºå· + 1
     return max_id + 1;
 }
 
 static int debug_cnt = 0;
 
 void mainProcessingModule(const std::string cloud_path, pcl::PointCloud<PointType>::Ptr& cloud_raw, const std::vector<uint16_t>& label_gt, std::vector<Metrics>& result_stack, std::vector<double>& initial_guess, const int& frame_num) {
-    // ³õÊ¼»¯ Metrics ¶ÔÏó
+    // åˆå§‹åŒ– Metrics å¯¹è±¡
     Metrics current_metric;
 
 
     pcl::PointCloud<PointType>::Ptr cloud_safe(new pcl::PointCloud<PointType>);
-    double EPS = 0.01; // °²È«·ìÏ¶
+    double EPS = 0.01; // å®‰å…¨ç¼éš™
 
-    // ´òÓ¡Ò»ÏÂµ±Ç°µÄ¹ıÂË·¶Î§£¬·½±ãµ÷ÊÔ
+    // æ‰“å°ä¸€ä¸‹å½“å‰çš„è¿‡æ»¤èŒƒå›´ï¼Œæ–¹ä¾¿è°ƒè¯•
     std::cout << "DEBUG: Filtering points outside:" 
               << " X[" << XMIN << "," << XMAX << "]"
               << " Y[" << YMIN << "," << YMAX << "]"
@@ -71,7 +71,7 @@ void mainProcessingModule(const std::string cloud_path, pcl::PointCloud<PointTyp
         return; 
     }
 
-    // Ìæ»»Ô­Ê¼µãÔÆ
+    // æ›¿æ¢åŸå§‹ç‚¹äº‘
     cloud_safe->width = cloud_safe->points.size();
     cloud_safe->height = 1;
     cloud_safe->is_dense = true;
@@ -89,7 +89,7 @@ void mainProcessingModule(const std::string cloud_path, pcl::PointCloud<PointTyp
 
     std::cout << "Processing frame #" << frame_num << std::endl;
     //double start = recordCurrentTime("Begin!");  
-    //·Ö¸î¿ªÊ¼¼ÆÊ±
+    //åˆ†å‰²å¼€å§‹è®¡æ—¶
     auto t_seg_start = std::chrono::high_resolution_clock::now();
 
     /* #########################################################################
@@ -113,7 +113,7 @@ void mainProcessingModule(const std::string cloud_path, pcl::PointCloud<PointTyp
     refineGroundHeight(cloud_model, initial_guess);
 
 
-    ////»­³öËã·¨ÈÏÎªµÄµØÃæÔÚÄÄÀï
+    ////ç”»å‡ºç®—æ³•è®¤ä¸ºçš„åœ°é¢åœ¨å“ªé‡Œ
     //std::string debug_ground_path = "../debug_ground/debug_ground_" + std::to_string(debug_cnt) + ".pcd";
     //std::cout << "DEBUG: Saving Ground Model to " << debug_ground_path << std::endl;
     //pcl::io::savePCDFileASCII(debug_ground_path, *cloud_model);
@@ -122,7 +122,7 @@ void mainProcessingModule(const std::string cloud_path, pcl::PointCloud<PointTyp
     Segmentation seg_pos, seg_neg, seg_road;
     getSegmentation(cloud_raw, lattice_indices_stack, cloud_model, seg_pos, seg_neg, seg_road);
 
-    //·Ö¸î½áÊø¼ÆÊ±
+    //åˆ†å‰²ç»“æŸè®¡æ—¶
     auto t_seg_end = std::chrono::high_resolution_clock::now();
     current_metric.t_seg = std::chrono::duration<double>(t_seg_end - t_seg_start).count();
 
@@ -132,38 +132,38 @@ void mainProcessingModule(const std::string cloud_path, pcl::PointCloud<PointTyp
     /* #########################################################################
     4. cluster obstacle & detection
     ######################################################################### */
-    // Ö»ÓĞµ±ÓĞÕÏ°­Îïµã±»·Ö¸î³öÀ´Ê±£¬²Å½øĞĞ¾ÛÀà
+    // åªæœ‰å½“æœ‰éšœç¢ç‰©ç‚¹è¢«åˆ†å‰²å‡ºæ¥æ—¶ï¼Œæ‰è¿›è¡Œèšç±»
     if (!seg_pos.indices.empty()) {
-        //  ¾ÛÀà¼ÆÊ±¿ªÊ¼ 
+        //  èšç±»è®¡æ—¶å¼€å§‹ 
         auto t_cluster_start = std::chrono::high_resolution_clock::now();
         std::cout << "Starting Clustering..." << std::endl;
         std::vector<Cluster> clusters;
 
-        // Ö´ĞĞÅ·Ê½¾ÛÀà
-        // cloud_raw: µ±Ç°Ö¡µÄÍêÕûµãÔÆ (¾­¹ı²Ã¼ôºÍÔ¤´¦Àí)
-        // seg_pos: ·Ö¸îÄ£¿éÊä³öµÄÕÏ°­ÎïË÷Òı (ºìÉ«µã)
+        // æ‰§è¡Œæ¬§å¼èšç±»
+        // cloud_raw: å½“å‰å¸§çš„å®Œæ•´ç‚¹äº‘ (ç»è¿‡è£å‰ªå’Œé¢„å¤„ç†)
+        // seg_pos: åˆ†å‰²æ¨¡å—è¾“å‡ºçš„éšœç¢ç‰©ç´¢å¼• (çº¢è‰²ç‚¹)
         clusterObstacles(cloud_raw, seg_pos, clusters);
 
-        // ¾ÛÀà¼ÆÊ±½áÊø
+        // èšç±»è®¡æ—¶ç»“æŸ
         auto t_cluster_end = std::chrono::high_resolution_clock::now();
         current_metric.t_cluster = std::chrono::duration<double>(t_cluster_end - t_cluster_start).count();
 
 
-        // ±£´æ¾ÛÀà¿ÉÊÓ»¯½á¹ûµ½ debug_cluster ÎÄ¼ş¼Ğ£¬ÓÃÓÚµ÷ÊÔ
-         saveClusterVis(cloud_path, clusters); 
+        //// ä¿å­˜èšç±»å¯è§†åŒ–ç»“æœåˆ° debug_cluster æ–‡ä»¶å¤¹ï¼Œç”¨äºè°ƒè¯•
+        // saveClusterVis(cloud_path, clusters); 
 
 
 
-        // Ê¶±ğ¿ªÊ¼¼ÆÊ±
+        // è¯†åˆ«å¼€å§‹è®¡æ—¶
         auto t_detect_start = std::chrono::high_resolution_clock::now();
-        // Ê¶±ğ
+        // è¯†åˆ«
         detectCones(clusters);
-        // Ê¶±ğ¼ÆÊ±½áÊø
+        // è¯†åˆ«è®¡æ—¶ç»“æŸ
         auto t_detect_end = std::chrono::high_resolution_clock::now();
         current_metric.t_detect = std::chrono::duration<double>(t_detect_end - t_detect_start).count();
-        // ±£´æÊ¶±ğ³öµÄ½»Í¨×¶
-        saveDetectionVis(cloud_raw, seg_road, seg_neg, seg_pos, clusters);
-        // ´òÓ¡Ê¶±ğ½á¹ûÏêÇé (DebugÓÃ)
+        // ä¿å­˜è¯†åˆ«å‡ºçš„äº¤é€šé”¥
+        saveDetectionVis(cloud_path, cloud_raw, seg_road, seg_neg, seg_pos, clusters);
+        // æ‰“å°è¯†åˆ«ç»“æœè¯¦æƒ… (Debugç”¨)
         std::cout << "--- Detection Debug Report ---" << std::endl;
         for (const auto& c : clusters) {
             std::cout << "  [Cluster " << c.id << "] "
@@ -181,10 +181,10 @@ void mainProcessingModule(const std::string cloud_path, pcl::PointCloud<PointTyp
         current_metric.t_cluster = 0;
         current_metric.t_detect = 0;
     }
-    // ¼ÆËã×ÜÊ±¼ä
+    // è®¡ç®—æ€»æ—¶é—´
     current_metric.t_total = current_metric.t_seg + current_metric.t_cluster + current_metric.t_detect;
 
-    // ´òÓ¡µ±Ç°Ö¡ºÄÊ±Í³¼Æ
+    // æ‰“å°å½“å‰å¸§è€—æ—¶ç»Ÿè®¡
     std::cout << ">>> Frame Performance: Seg=" << std::fixed << std::setprecision(3) << current_metric.t_seg * 1000 << "ms"
         << ", Cluster=" << current_metric.t_cluster * 1000 << "ms"
         << ", Detect=" << current_metric.t_detect * 1000 << "ms"
@@ -209,11 +209,11 @@ void eval_TOSeg() {
     std::cout << "Total Cells: " << M * N << std::endl;
 	
 	
-    // ³õÊ¼»¯DebugµØÃæµÄ¼ÆÊıÆ÷ (É¨Ãè ../debug ÎÄ¼ş¼Ğ)
+    // åˆå§‹åŒ–Debugåœ°é¢çš„è®¡æ•°å™¨ (æ‰«æ ../debug æ–‡ä»¶å¤¹)
     debug_cnt = getNextIndex("../debug/", "debug_ground_");
     std::cout << "Auto-Init Debug Count: " << debug_cnt << std::endl;
 
-    //³õÊ¼»¯·Ö¸î½á¹ûµÄ¼ÆÊıÆ÷ (É¨Ãè ../results ÎÄ¼ş¼Ğ)
+    //åˆå§‹åŒ–åˆ†å‰²ç»“æœçš„è®¡æ•°å™¨ (æ‰«æ ../results æ–‡ä»¶å¤¹)
     result_cnt = getNextIndex(SAVE_FOLDER, "seg_");
     std::cout << "Auto-Init Result Count: " << result_cnt << std::endl;
 

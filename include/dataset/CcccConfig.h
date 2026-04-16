@@ -20,7 +20,7 @@ std::string SAVE_FOLDER = "../seg_results/";
 // ROI setting
 double XMIN = -8.0;
 double XMAX = 8.0;
-double YMIN = 0.0;
+double YMIN = -8.0;
 double YMAX = 20.0;
 double ZMIN = -2.0;
 double ZMAX = 3.0;
