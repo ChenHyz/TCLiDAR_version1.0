@@ -1,0 +1,25 @@
+{
+	"folder": "pointclouds",
+	"filename": "000007.pcd",
+	"path": "pointclouds\\000007.pcd",
+	"objects": [
+		{
+			"name": "cone",
+			"centroid": {
+				"x": 0.3289206,
+				"y": 3.31917532,
+				"z": 0.42755479
+			},
+			"dimensions": {
+				"length": 0.42571554,
+				"width": 0.40180954,
+				"height": 0.77454028
+			},
+			"rotations": {
+				"x": 0,
+				"y": 2.00414843,
+				"z": 356.3421149
+			}
+		}
+	]
+}
